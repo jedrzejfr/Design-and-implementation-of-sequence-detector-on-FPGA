@@ -1,0 +1,254 @@
+library IEEE;
+use IEEE.STD_LOGIC_1164.ALL;
+use IEEE.NUMERIC_STD.ALL;
+use IEEE.STD_LOGIC_ARITH.ALL;
+
+entity assignment is
+  Port (
+    clk : in STD_LOGIC; -- Clock input
+    reset : in STD_LOGIC := '0'; -- Reset button
+    btn_input : in STD_LOGIC_VECTOR (3 downto 0); -- Input buttons ('1', '2', '3', '4')
+    led : out STD_LOGIC_VECTOR (7 downto 0); -- LED output
+    btn_initialisation : in STD_LOGIC := '0' --Initialisation butto
+  );
+end assignment;
+
+architecture Behavioral of assignment is
+
+  -- States for the FSM
+  type State_Type is (Idle, WaitForInput, SequenceDetected, Locked);
+  signal current_state, next_state : State_Type;
+
+  -- Input sequence handling
+  signal input_sequence : STD_LOGIC_VECTOR(19 downto 0) := (others => '0'); -- Store up
+  to 10 inputs (4 bits each)
+
+  -- Signal for input_count
+  signal input_count : INTEGER range 0 to 10 := 0; -- Counter for button presses (up to
+  10)
+
+  -- Button Mapped Value
+  signal btn_value : STD_LOGIC_VECTOR(3 downto 0); -- Current button value --
+  Mapped value from button press
+  signal prev_btn_value : STD_LOGIC_VECTOR(3 downto 0); -- Previous button value to
+  detect button press transitions
+
+  -- Predefined sequence (4 1 1 2 3)
+  constant TARGET_SEQUENCE : STD_LOGIC_VECTOR(19 downto 0) :=
+  "01000001000100100011";
+
+  -- Debounce counter for each button
+  signal debounce_counter : INTEGER range 0 to 1000000 := 0; -- Adjust debounce threshold
+  as needed
+  signal stable_btn_value : STD_LOGIC_VECTOR(3 downto 0) := "0000"; -- Stable button
+  value after debounce
+  signal prev_reset_btn : STD_LOGIC := '0'; -- Previous reset button value (for detecting
+  transitions)
+
+  begin
+    -- Button Mapping Process: Map buttons to btn_value
+      process(clk)
+      begin
+        if rising_edge(clk) then
+        -- Check each button input and assign a 4-bit value to btn_value
+        if btn_input(0) = '1' then
+        btn_value <= "0001"; -- Button 1 pressed
+        elsif btn_input(1) = '1' then
+        btn_value <= "0010"; -- Button 2 pressed
+        elsif btn_input(2) = '1' then
+        btn_value <= "0011"; -- Button 3 pressed
+        elsif btn_input(3) = '1' then
+        btn_value <= "0100"; -- Button 4 pressed
+        else
+        btn_value <= "0000"; -- No button pressed
+        end if;
+    end if;
+  end process;
+
+-- Debouncing Process: Ensure stable button state before counting
+process(clk)
+begin
+  if rising_edge(clk) then
+  -- If a button press is detected
+  if btn_value /= "0000" then
+    -- Increment debounce counter
+    if debounce_counter < 1000000 then -- Adjust debounce period if needed
+      debounce_counter <= debounce_counter + 1;
+    else
+      -- Once debounce period has passed, consider the input as stable
+      stable_btn_value <= btn_value;
+      debounce_counter <= 0; -- Reset the debounce counter
+    end if;
+  else
+    -- If no button is pressed, reset debounce counter
+    debounce_counter <= 0;
+    stable_btn_value <= "0000"; -- Reset stable button value
+    end if;
+  end if;
+end process;
+
+-- FSM Transition Logic
+process(clk, reset)
+begin
+  if reset = '0' then
+    current_state <= Idle;
+  elsif rising_edge(clk) then
+    current_state <= next_state;
+  end if;
+end process;
+
+-- FSM State Logic
+process(current_state, stable_btn_value, input_count, btn_initialisation)
+begin
+  -- Define state transitions and outputs
+  case current_state is
+    when Idle =>
+      if btn_initialisation = '1' then
+        next_state <= WaitForInput; -- Middle button press transitions to WaitForInput
+      else
+        next_state <= Idle; -- Stay idle
+      end if;
+
+    when WaitForInput =>
+      if input_sequence = TARGET_SEQUENCE then
+        next_state <= SequenceDetected; -- Sequence matched
+      elsif input_count = 10 then
+        next_state <= Locked; -- Too many inputs, lock the system
+      else
+        next_state <= WaitForInput; -- Continue taking inputs
+      end if;
+
+when SequenceDetected =>
+  -- Stay in SequenceDetected until reset button is pressed
+    if reset = '0' then
+      next_state <= Idle; -- Go back to Idle on reset
+    else
+      next_state <= SequenceDetected; -- Stay in SequenceDetected unless button
+    pressed
+    end if;
+
+when Locked =>
+  -- Handle reset button press
+    if reset = '0' then
+      next_state <= Idle; -- Go back to Idle on reset
+    else
+      next_state <= Locked; -- Stay in SequenceDetected unless reset button
+    pressed
+    end if;
+
+when others =>
+    next_state <= Idle; -- Default state is Idle
+  end case;
+end process;
+
+-- Sequence Handling
+process(clk, current_state)
+begin
+  -- Handle sequence updates and input counting
+    if rising_edge(clk) then
+      case current_state is
+        when Idle =>
+          -- Reset the sequence and counter
+          input_sequence <= (others => '0');
+          input_count <= 0;
+
+        when WaitForInput =>
+          -- Update the sequence only for new button presses
+          if stable_btn_value /= "0000" and stable_btn_value /= prev_btn_value then
+            -- Shift left and append the new button value
+            input_sequence <= input_sequence(15 downto 0) & stable_btn_value;
+            input_count <= input_count + 1;
+          end if;
+
+        when SequenceDetected =>
+          -- Keep sequence and count as they are until reset
+          input_sequence <= input_sequence;
+          input_count <= input_count;
+
+        when Locked =>
+          -- No input updates allowed
+          input_sequence <= input_sequence;
+          input_count <= input_count;
+
+        when others =>
+          -- Reset to defaults
+          input_sequence <= (others => '0');
+          input_count <= 0;
+      end case;
+      -- Update the previous button value for debouncing
+      prev_btn_value <= stable_btn_value;
+    end if;
+end process;
+
+-- Output Logic with Debugging
+process(current_state, input_count, stable_btn_value)
+  variable blink_counter : integer := 0;
+  variable blink_state : std_logic := '0';
+begin
+  -- Set LEDs based on state and debugging needs
+  if rising_edge(clk) then
+    case current_state is
+    when Idle =>
+      led(3 downto 0) <= stable_btn_value; -- Display the stable button value on
+lower LEDs
+    led(7 downto 4) <= "0001"; -- Indicate Idle state
+
+    when WaitForInput =>
+    -- Display debugging information: button value and input count
+    led(3 downto 0) <= stable_btn_value; -- Show button value
+    if input_count = 1 then
+      led(7 downto 4) <= "0001"; -- Show 1st press
+    elsif input_count = 2 then
+      led(7 downto 4) <= "0010"; -- Show 2nd press
+    elsif input_count = 3 then
+      led(7 downto 4) <= "0011"; -- Show 3rd press
+    elsif input_count = 4 then
+      led(7 downto 4) <= "0100"; -- Show 4th press
+    elsif input_count = 5 then
+      led(7 downto 4) <= "0101"; -- Show 5th press
+    elsif input_count = 6 then
+      led(7 downto 4) <= "0110"; -- Show 6th press
+    elsif input_count = 7 then
+      led(7 downto 4) <= "0111"; -- Show 7th press
+    elsif input_count = 8 then
+      led(7 downto 4) <= "1000"; -- Show 8th press
+    elsif input_count = 9 then
+      led(7 downto 4) <= "1001"; -- Show 9th press
+    elsif input_count = 10 then
+      led(7 downto 4) <= "1010"; -- Show 10th press
+    else
+      led(7 downto 4) <= "1111";
+    end if;
+
+when SequenceDetected =>
+  -- Handle flashing LED logic
+  -- Blinking LED logic
+  if blink_counter = 5000000 then
+    blink_state := not blink_state;
+    blink_counter := 0;
+  else
+    blink_counter := blink_counter + 1;
+  end if;
+  led <= (others => blink_state);
+
+    when Locked =>
+      led <= "10101010"; -- Indicate locked state
+    when others =>
+      led <= "00000000"; -- Default state
+    end case;
+  end if;
+end process;
+
+-- Reset Button Logic
+  process(clk)
+  begin
+    if rising_edge(clk) then
+      -- Here we use a simple debounce logic for reset button
+      if reset = '0' and prev_reset_btn = '1' then
+        -- If reset button was just pressed, reset the counter
+        input_count <= 0; -- Reset the input count to zero
+        input_sequence <= (others => '0');
+      end if;
+    end if;
+  end process;
+end Behavioral;
